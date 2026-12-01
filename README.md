@@ -15,6 +15,16 @@ This portfolio project demonstrates a shared TypeScript analysis engine, a Node.
 
 The browser runs the actual engine in a Web Worker. Files remain in the browser; there is no upload endpoint, AI, account, or simulated analysis. GitHub serves the application assets. Inputs are held in memory and disappear on reload.
 
+## Features
+
+### Guided release challenge
+
+Start the guided Parcel API challenge from the landing screen. Review and apply three targeted repairs; the real analyzer verifies the breaking finding count changes from 4 to 2 to 1 to 0. Repairs preserve version 2.0.0. Editing, loading files, or swapping inputs exits the exercise without replacing your custom input. Download the final report, then try your own contracts. Zero findings still does not prove runtime or SDK compatibility.
+
+### Swap specifications
+
+Use **Swap specifications** to review a change in the opposite direction. Swapping clears stale findings and downloads; select Compare contracts to run a fresh analysis.
+
 ## Run locally
 
 Requires Node.js 22 or newer (CI uses 24).
@@ -109,11 +119,3 @@ GitHub Actions deploys the Pages workbench only after checks pass on `main`. Bro
 ## License
 
 MIT. Created by Daniel Oliveros.
-
-## Small improvement · November 7, 2026
-
-Use **Swap specifications** to review a change in the opposite direction. Swapping clears stale findings and downloads; select Compare contracts to run a fresh analysis.
-
-## Guided challenge · November 8, 2026
-
-Start the guided Parcel API challenge from the landing screen. Review and apply three targeted repairs; the real analyzer verifies the breaking finding count changes from 4 to 2 to 1 to 0. Repairs preserve version 2.0.0. Editing, loading files, or swapping inputs exits the exercise without replacing your custom input. Download the final report, then try your own contracts. Zero findings still does not prove runtime or SDK compatibility.
