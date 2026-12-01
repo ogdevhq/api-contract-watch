@@ -1,6 +1,6 @@
 name: API Contract Watch
 description: Compare local OpenAPI contracts and export JSON and HTML compatibility reports.
-author: Dan O.
+author: Daniel Oliveros
 branding:
   icon: git-pull-request
   color: blue

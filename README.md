@@ -2,7 +2,7 @@
 
 Review an API change before shipping it. Compare two local OpenAPI JSON or YAML documents, see compatibility risks, and export a report for a pull request.
 
-**[Open the live workbench](https://ogdevhq.github.io/api-contract-watch/)** · [Dan O.](https://ogdevhq.github.io/)
+**[Open the live workbench](https://ogdevhq.github.io/api-contract-watch/)** · [Daniel Oliveros](https://ogdevhq.github.io/)
 
 This portfolio project demonstrates a shared TypeScript analysis engine, a Node.js CLI, a reusable GitHub Action, and an accessible browser workbench. It is a bounded contract reviewer, not a full OpenAPI validator or proof of compatibility.
 
@@ -108,7 +108,7 @@ GitHub Actions deploys the Pages workbench only after checks pass on `main`. Bro
 
 ## License
 
-MIT. Created by Dan O..
+MIT. Created by Daniel Oliveros.
 
 ## Small improvement · November 7, 2026
 
