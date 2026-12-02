@@ -14,7 +14,11 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "enum": ["queued", "shipped", "delivered"]
+              "enum": [
+                "queued",
+                "shipped",
+                "delivered"
+              ]
             }
           }
         ],
@@ -60,23 +64,31 @@
     "schemas": {
       "Parcel": {
         "type": "object",
-        "required": ["id", "status", "trackingUrl"],
+        "required": [
+          "id",
+          "status",
+          "trackingUrl"
+        ],
         "properties": {
           "id": {
             "type": "string"
           },
           "status": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              }
-            ]
+            "type": "string",
+            "enum": [
+              "queued",
+              "shipped",
+              "delivered"
+            ],
+            "not": {
+              "enum": [
+                "lost"
+              ]
+            }
           },
           "trackingUrl": {
-            "type": "string"
+            "type": "string",
+            "format": "uri"
           }
         }
       }
