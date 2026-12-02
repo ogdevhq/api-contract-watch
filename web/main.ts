@@ -2,6 +2,7 @@ import baseline from "../examples/baseline.json" with { type: "json" };
 import breaking from "../examples/breaking.json" with { type: "json" };
 import additive from "../examples/additive.json" with { type: "json" };
 import review from "../examples/review.json" with { type: "json" };
+import polymorphism from "../examples/polymorphism.json" with { type: "json" };
 import type { Report } from "../src/compare.js";
 import { htmlReport } from "../src/report.js";
 import "./style.css";
@@ -9,7 +10,7 @@ const $ = <T extends HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 const before = $<HTMLTextAreaElement>("baseline"),
   after = $<HTMLTextAreaElement>("candidate");
-const samples = { breaking, additive, review };
+const samples = { breaking, additive, polymorphism, review };
 const inputVersions: Record<string, number> = { baseline: 0, candidate: 0 };
 let challengeStep: number | null = null;
 let focusChallengeAfterCheck = false;

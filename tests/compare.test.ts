@@ -50,8 +50,22 @@ test("additive release preserves old response contract", () => {
 });
 test("unchanged supported contract yields no findings", () =>
   assert.deepEqual(compare(load("baseline"), load("baseline")).findings, []));
-test("unsupported composition explicitly requires review", () =>
-  assert.ok(compare(load("baseline"), load("review")).summary.review > 0));
+test("unsupported keywords explicitly require review", () => {
+  const r = compare(load("baseline"), load("review"));
+  assert.equal(r.summary.breaking, 0);
+  assert.deepEqual(
+    r.findings.map((f) => f.pointer.split("/").at(-1)),
+    ["not", "format"],
+  );
+});
+test("polymorphism sample: allOf merges, covered variants pass, a null variant breaks", () => {
+  const r = compare(load("baseline"), load("polymorphism"));
+  assert.deepEqual(r.summary, { breaking: 1, review: 0, info: 3 });
+  const broken = r.findings.find((f) => f.severity === "breaking")!;
+  assert.equal(broken.rule, "variant-added");
+  assert.match(broken.pointer, /trackingUrl\/oneOf\/1$/);
+  assert.match(broken.message, /"Not yet assigned"/);
+});
 test("request enum narrowing breaks; widening does not", () => {
   assert.equal(
     breaking({ enum: ["a", "b"] }, { enum: ["a"] }, "request").length,
@@ -289,4 +303,198 @@ test("candidate-only references in added properties resolve against candidate", 
 test("invalid type and additionalProperties shapes need review", () => {
   for (const schema of [{ type: "unknown" }, { additionalProperties: 42 }])
     assert.ok(changes(schema, schema).some((f) => f.severity === "review"));
+});
+
+// --- Composition ---------------------------------------------------------
+const rules = (a: any, b: any, direction = "response") =>
+  changes(a, b, direction).map((f) => `${f.severity}:${f.rule}`);
+const obj = (properties: any, required: string[] = []) => ({
+  type: "object",
+  required,
+  properties,
+});
+const str = { type: "string" };
+
+test("allOf is merged and compared like the equivalent plain schema", () => {
+  const plain = obj({ id: str, name: str }, ["id", "name"]);
+  const split = {
+    allOf: [obj({ id: str }, ["id"]), obj({ name: str }, ["name"])],
+  };
+  assert.deepEqual(changes(plain, split), []);
+  assert.deepEqual(changes(split, plain), []);
+  // Dropping a required field from one member is still caught.
+  const weaker = {
+    allOf: [obj({ id: str }, ["id"]), obj({ name: str })],
+  };
+  assert.deepEqual(rules(split, weaker), ["breaking:required"]);
+  // Overlapping members intersect: the stricter bound wins.
+  const bounded = {
+    allOf: [{ type: "string", maxLength: 20 }, { maxLength: 10 }],
+  };
+  assert.deepEqual(rules({ type: "string", maxLength: 10 }, bounded), []);
+  assert.deepEqual(
+    rules({ type: "string", maxLength: 10 }, bounded, "request"),
+    [],
+  );
+  assert.deepEqual(
+    rules({ type: "string", maxLength: 15 }, bounded, "request"),
+    ["breaking:bound"],
+  );
+});
+
+test("allOf members resolve local references", () => {
+  const document = (schema: any) => ({
+    ...doc(schema),
+    components: { schemas: { Base: obj({ id: str }, ["id"]) } },
+  });
+  const r = compare(
+    document(obj({ id: str, name: str }, ["id"])),
+    document({
+      allOf: [{ $ref: "#/components/schemas/Base" }, obj({ name: str })],
+    }),
+  );
+  assert.deepEqual(r.findings, []);
+});
+
+test("unsafe allOf merges require review instead of guessing", () => {
+  const closed = {
+    allOf: [
+      { ...obj({ id: str }), additionalProperties: false },
+      obj({ name: str }),
+    ],
+  };
+  assert.deepEqual(rules(obj({ id: str }), closed), ["review:composition"]);
+  const contradictory = { allOf: [{ type: "string" }, { type: "integer" }] };
+  assert.deepEqual(rules(str, contradictory), ["review:composition"]);
+  const mixed = { allOf: [str, { oneOf: [str, { type: "integer" }] }] };
+  assert.deepEqual(rules(str, mixed), ["review:composition"]);
+});
+
+const variant = (title: string, enumValues: string[]) => ({
+  title,
+  type: "string",
+  enum: enumValues,
+});
+
+test("response oneOf: a new variant breaks, a removed variant is informational", () => {
+  const before = { oneOf: [variant("A", ["a"]), variant("B", ["b"])] };
+  const added = { oneOf: [...before.oneOf, variant("C", ["c"])] };
+  assert.deepEqual(rules(before, added), ["breaking:variant-added"]);
+  assert.deepEqual(rules(added, before), ["info:variant-removed"]);
+});
+
+test("request oneOf: removal breaks; additions without a discriminator need review", () => {
+  const before = { oneOf: [variant("A", ["a"]), variant("B", ["b"])] };
+  const added = { oneOf: [...before.oneOf, variant("C", ["c"])] };
+  assert.deepEqual(rules(added, before, "request"), [
+    "breaking:variant-removed",
+  ]);
+  assert.deepEqual(rules(before, added, "request"), [
+    "info:variant-added",
+    "review:oneof-overlap",
+  ]);
+  // anyOf has no exclusivity rule, so an addition is simply wider.
+  assert.deepEqual(
+    rules({ anyOf: before.oneOf }, { anyOf: added.oneOf }, "request"),
+    ["info:variant-added"],
+  );
+});
+
+test("matched variants are compared recursively, by title or $ref", () => {
+  const before = { oneOf: [variant("A", ["a"]), variant("B", ["b"])] };
+  // Reordered and B widened: only the widening matters for responses.
+  const after = { oneOf: [variant("B", ["b", "x"]), variant("A", ["a"])] };
+  const found = changes(before, after);
+  assert.deepEqual(
+    found.map((f) => `${f.severity}:${f.rule}`),
+    ["breaking:enum"],
+  );
+  assert.match(found[0].pointer, /oneOf\/0\/enum$/);
+});
+
+test("unmatched variants are judged by coverage, not position", () => {
+  // Untitled variants: the new one is covered by an old one.
+  const before = {
+    anyOf: [{ type: "string", enum: ["a", "b"] }, { type: "integer" }],
+  };
+  const narrower = {
+    anyOf: [{ type: "string", enum: ["a"] }, { type: "integer" }],
+  };
+  assert.deepEqual(rules(before, narrower), ["info:variant-removed"]);
+  // For requests the old variant is no longer fully accepted.
+  assert.deepEqual(rules(before, narrower, "request"), [
+    "breaking:variant-removed",
+    "info:variant-added",
+  ]);
+});
+
+test("plain schemas and unions convert in both directions", () => {
+  const union = { oneOf: [{ type: "string" }, { type: "integer" }] };
+  // Response: integer is new to clients.
+  assert.deepEqual(rules(str, union), [
+    "info:composition",
+    "breaking:variant-added",
+  ]);
+  // Request: the old string schema is still accepted by a variant.
+  assert.deepEqual(rules(str, union, "request"), [
+    "info:composition",
+    "info:variant-added",
+    "review:oneof-overlap",
+  ]);
+  // Collapsing back: responses fit, requests lose the integer variant.
+  assert.deepEqual(rules(union, str), [
+    "info:composition",
+    "info:variant-removed",
+  ]);
+  assert.deepEqual(rules(union, str, "request"), [
+    "info:composition",
+    "breaking:variant-removed",
+  ]);
+});
+
+test("oneOf and anyOf switches and discriminator changes are reported", () => {
+  const vs = [variant("A", ["a"]), variant("B", ["b"])];
+  assert.deepEqual(rules({ anyOf: vs }, { oneOf: vs }, "request"), [
+    "review:composition-kind",
+  ]);
+  const disc = (propertyName: string, mapping: Record<string, string>) => ({
+    oneOf: vs,
+    discriminator: { propertyName, mapping },
+  });
+  assert.deepEqual(
+    rules(disc("kind", { a: "#/A" }), disc("type", { a: "#/A" })),
+    ["breaking:discriminator"],
+  );
+  assert.deepEqual(
+    rules(disc("kind", { a: "#/A" }), disc("kind", { a: "#/A", b: "#/B" })),
+    ["breaking:discriminator"],
+  );
+  assert.deepEqual(
+    rules(
+      disc("kind", { a: "#/A" }),
+      disc("kind", { a: "#/A", b: "#/B" }),
+      "request",
+    ),
+    ["info:discriminator"],
+  );
+  assert.deepEqual(rules({ oneOf: vs }, disc("kind", {})), [
+    "review:discriminator",
+  ]);
+});
+
+test("composition problems inside a variant are still surfaced", () => {
+  const before = { oneOf: [variant("A", ["a"])] };
+  const after = { oneOf: [{ ...variant("A", ["a"]), pattern: "^a$" }] };
+  assert.deepEqual(rules(before, after), ["review:unsupported-field"]);
+  assert.deepEqual(rules({ oneOf: [] }, before), ["review:schema-shape"]);
+  assert.deepEqual(
+    rules(before, { oneOf: before.oneOf, anyOf: before.oneOf }),
+    ["review:composition"],
+  );
+});
+
+test("composition results are deterministic", () => {
+  const a = load("baseline"),
+    b = load("polymorphism");
+  assert.deepEqual(compare(a, b), compare(a, b));
 });

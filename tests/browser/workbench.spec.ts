@@ -11,9 +11,22 @@ test("real browser analysis handles breaking, additive, and unknown constructs",
     .click();
   await expect(page.locator("#breaking-count")).toHaveText("0");
   await expect(page.locator("#info-count")).toHaveText("2");
+  await page.getByRole("button", { name: "Polymorphism", exact: true }).click();
+  await expect(page.locator("#breaking-count")).toHaveText("1");
+  await expect(page.locator("#review-count")).toHaveText("0");
+  await expect(page.locator("#info-count")).toHaveText("3");
+  await expect(page.locator("#findings")).toContainText(
+    'Responses matching "Not yet assigned" fall outside the previous contract.',
+  );
+  await expect(page.locator("#findings")).toContainText(
+    "The schema became a oneOf with 2 variants.",
+  );
   await page.getByRole("button", { name: "Needs review", exact: true }).click();
-  await expect(page.locator("#review-count")).not.toHaveText("0");
-  await expect(page.locator("#findings")).toContainText("oneOf");
+  await expect(page.locator("#review-count")).toHaveText("2");
+  await expect(page.locator("#breaking-count")).toHaveText("0");
+  await expect(page.locator("#findings")).toContainText(
+    "The format field is outside the supported comparison rules.",
+  );
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -59,13 +72,11 @@ test("local YAML files compare through keyboard activation", async ({
   const yaml =
     'openapi: 3.0.3\ninfo: {title: Uploaded API, version: "1"}\npaths: {}\n';
   for (const id of ["baseline", "candidate"]) {
-    await page
-      .locator(`#${id}-file`)
-      .setInputFiles({
-        name: `${id}.yaml`,
-        mimeType: "application/yaml",
-        buffer: Buffer.from(yaml),
-      });
+    await page.locator(`#${id}-file`).setInputFiles({
+      name: `${id}.yaml`,
+      mimeType: "application/yaml",
+      buffer: Buffer.from(yaml),
+    });
     await expect(page.locator(`#${id}`)).toHaveValue(yaml);
   }
   const compare = page.getByRole("button", { name: "Compare contracts" });
@@ -79,18 +90,23 @@ test("local YAML files compare through keyboard activation", async ({
   ).toBeEnabled();
 });
 
-
-test('swapping specifications clears stale reports and reverses the inputs', async ({page}) => {
-  await page.goto('./');
-  await expect(page.locator('#breaking-count')).toHaveText('4');
-  const before = await page.locator('#baseline').inputValue();
-  const after = await page.locator('#candidate').inputValue();
-  await page.getByRole('button', {name:'Swap specifications'}).click();
-  await expect(page.locator('#baseline')).toHaveValue(after);
-  await expect(page.locator('#candidate')).toHaveValue(before);
-  await expect(page.getByRole('button', {name:'Download JSON'})).toBeDisabled();
-  await expect(page.locator('#findings article')).toHaveCount(0);
-  await page.getByRole('button', {name:'Compare contracts'}).click();
-  await expect(page.getByRole('button', {name:'Download JSON'})).toBeEnabled();
-  await expect(page.locator('#status')).toContainText('1 baseline operations');
+test("swapping specifications clears stale reports and reverses the inputs", async ({
+  page,
+}) => {
+  await page.goto("./");
+  await expect(page.locator("#breaking-count")).toHaveText("4");
+  const before = await page.locator("#baseline").inputValue();
+  const after = await page.locator("#candidate").inputValue();
+  await page.getByRole("button", { name: "Swap specifications" }).click();
+  await expect(page.locator("#baseline")).toHaveValue(after);
+  await expect(page.locator("#candidate")).toHaveValue(before);
+  await expect(
+    page.getByRole("button", { name: "Download JSON" }),
+  ).toBeDisabled();
+  await expect(page.locator("#findings article")).toHaveCount(0);
+  await page.getByRole("button", { name: "Compare contracts" }).click();
+  await expect(
+    page.getByRole("button", { name: "Download JSON" }),
+  ).toBeEnabled();
+  await expect(page.locator("#status")).toContainText("1 baseline operations");
 });

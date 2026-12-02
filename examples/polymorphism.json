@@ -1,0 +1,128 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Parcel API",
+    "version": "1.3.0"
+  },
+  "paths": {
+    "/parcels": {
+      "get": {
+        "operationId": "listParcels",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "shipped",
+                "delivered"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Parcel list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Parcel"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/parcels/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "operationId": "deleteParcel",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ParcelBase": {
+        "type": "object",
+        "required": [
+          "id",
+          "trackingUrl"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "trackingUrl": {
+            "oneOf": [
+              {
+                "type": "string",
+                "title": "Url"
+              },
+              {
+                "type": "null",
+                "title": "Not yet assigned"
+              }
+            ]
+          }
+        }
+      },
+      "Parcel": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ParcelBase"
+          },
+          {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "oneOf": [
+                  {
+                    "title": "In transit",
+                    "type": "string",
+                    "enum": [
+                      "queued",
+                      "shipped"
+                    ]
+                  },
+                  {
+                    "title": "Arrived",
+                    "type": "string",
+                    "enum": [
+                      "delivered"
+                    ]
+                  }
+                ]
+              },
+              "eta": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

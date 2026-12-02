@@ -32,7 +32,9 @@ const methods = [
 export const limitations = [
   "Compares documented contracts, not running servers or business behavior. This is not a full OpenAPI validator or a proof of compatibility.",
   "Local JSON Pointer references only. External, unresolved, cyclic, and ambiguous reference forms require review; nothing is fetched.",
-  "Composition, polymorphism, readOnly/writeOnly, security changes, and unsupported schema keywords require manual review.",
+  "allOf is merged when its members can be combined safely; members that set additionalProperties, contradictory members, and allOf mixed with oneOf/anyOf require manual review.",
+  "oneOf/anyOf variants are matched by $ref, then title, then identical content; other variants are checked for coverage. Coverage is checked one variant at a time, so a value accepted only by a combination of variants is reported conservatively.",
+  "not, if/then/else, readOnly/writeOnly, security changes, and unsupported schema keywords require manual review.",
   "Paths are matched literally. A path-template rename is reported as a removed and added operation. No generated-client or SDK compatibility guarantee.",
 ];
 const object = (v: unknown): v is Obj =>
@@ -80,6 +82,9 @@ export function compare(baseline: unknown, candidate: unknown): Report {
   const findings: Finding[] = [];
   const seen = new Set<string>();
   let visits = 0;
+  /** While probing, findings are collected here instead of the report. */
+  let probing: Severity[] | null = null;
+  const reported = () => findings.length + (probing?.length ?? 0);
   const emit = (
     severity: Severity,
     rule: string,
@@ -89,6 +94,10 @@ export function compare(baseline: unknown, candidate: unknown): Report {
     before?: any,
     after?: any,
   ) => {
+    if (probing) {
+      probing.push(severity);
+      return;
+    }
     const key = `${severity}|${rule}|${operation}|${pointer}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -232,6 +241,195 @@ export function compare(baseline: unknown, candidate: unknown): Report {
   };
   const subset = (a: Set<string> | undefined, b: Set<string> | undefined) =>
     b === undefined || (a !== undefined && [...a].every((t) => b.has(t)));
+  const bounds = [
+    ["minimum", true],
+    ["maximum", false],
+    ["minLength", true],
+    ["maxLength", false],
+    ["minItems", true],
+    ["maxItems", false],
+    ["minProperties", true],
+    ["maxProperties", false],
+  ] as const;
+  const docKeys = [
+    "title",
+    "description",
+    "example",
+    "examples",
+    "default",
+    "$comment",
+  ];
+  /**
+   * Merge allOf members into one equivalent schema, or report why it cannot be
+   * merged safely. Returns the schema unchanged when it has no allOf.
+   */
+  const typeCheck = (
+    a: Obj,
+    b: Obj,
+    input: boolean,
+    op: string,
+    at: string,
+  ) => {
+    if (!(input ? subset(types(a), types(b)) : subset(types(b), types(a))))
+      emit(
+        "breaking",
+        "type",
+        op,
+        at,
+        input
+          ? "Accepted request types were narrowed."
+          : "Possible response types exceed the previous contract.",
+        a.type,
+        b.type,
+      );
+  };
+  const flatten = (
+    s: Obj,
+    doc: Obj,
+    op: string,
+    at: string,
+    depth = 0,
+  ): Obj | undefined => {
+    if (!own(s, "allOf")) return s;
+    if (depth > 30) {
+      review(
+        "schema-depth",
+        op,
+        at,
+        "Deeply nested allOf requires manual review.",
+      );
+      return;
+    }
+    if (!Array.isArray(s.allOf) || !s.allOf.length) {
+      review(
+        "schema-shape",
+        op,
+        `${at}/allOf`,
+        "allOf must be a non-empty array.",
+      );
+      return;
+    }
+    const { allOf, ...rest } = s;
+    const parts: Obj[] = [rest];
+    for (const [i, raw] of (allOf as unknown[]).entries()) {
+      const p = `${at}/allOf/${i}`;
+      const member = resolve(raw, doc, op, p);
+      const flat = member && flatten(member, doc, op, p, depth + 1);
+      if (!flat) return;
+      parts.push(flat);
+    }
+    for (const part of parts) {
+      if (own(part, "oneOf") || own(part, "anyOf")) {
+        review(
+          "composition",
+          op,
+          at,
+          "allOf combined with oneOf/anyOf needs manual review.",
+        );
+        return;
+      }
+      if (part.additionalProperties !== undefined) {
+        review(
+          "composition",
+          op,
+          at,
+          "An allOf member sets additionalProperties, which applies only to that member's own properties. Review the combined object manually.",
+        );
+        return;
+      }
+      const before = reported();
+      checkUnknown(part, schemaKeys, op, at);
+      if (reported() !== before) return;
+    }
+    const merged: Obj = {};
+    const declared = parts.map(types).filter((t) => t !== undefined);
+    if (declared.length) {
+      const common = [...declared[0]].filter((t) =>
+        declared.every((d) => d.has(t)),
+      );
+      if (!common.length) {
+        review(
+          "composition",
+          op,
+          at,
+          "allOf members declare types that cannot all hold.",
+        );
+        return;
+      }
+      merged.type = common.sort();
+    }
+    const enums = parts.filter((p) => Array.isArray(p.enum)).map((p) => p.enum);
+    if (enums.length)
+      merged.enum = enums[0].filter((v: any) =>
+        enums.every((e) => e.some((x: any) => canonical(x) === canonical(v))),
+      );
+    const required = parts.flatMap((p) =>
+      Array.isArray(p.required) ? p.required : [],
+    );
+    if (required.length) merged.required = [...new Set(required)].sort();
+    const properties: Obj = {};
+    for (const part of parts)
+      if (object(part.properties))
+        for (const [k, v] of Object.entries(part.properties))
+          properties[k] = own(properties, k)
+            ? { allOf: [...(properties[k].allOf ?? [properties[k]]), v] }
+            : v;
+    if (Object.keys(properties).length) merged.properties = properties;
+    const items = parts
+      .filter((p) => p.items !== undefined)
+      .map((p) => p.items);
+    if (items.length)
+      merged.items = items.length === 1 ? items[0] : { allOf: items };
+    for (const [key, lower] of bounds) {
+      const values = parts
+        .map((p) => p[key])
+        .filter((v) => typeof v === "number");
+      if (values.length)
+        merged[key] = lower ? Math.max(...values) : Math.min(...values);
+    }
+    if (parts.some((p) => p.deprecated === true)) merged.deprecated = true;
+    for (const key of docKeys) {
+      const first = parts.find((p) => p[key] !== undefined);
+      if (first) merged[key] = first[key];
+    }
+    return merged;
+  };
+  const unionKinds = ["oneOf", "anyOf"] as const;
+  const unionKind = (s: Obj) => unionKinds.find((k) => own(s, k));
+  const unionKeys = [
+    ...unionKinds,
+    "discriminator",
+    "type",
+    "nullable",
+    "deprecated",
+    ...docKeys,
+  ];
+  type Variant = { raw: any; doc: Obj; index: number; id?: string; at: string };
+  const variants = (raw: any, s: Obj, doc: Obj, at: string): Variant[] => {
+    const kind = unionKind(s);
+    const list: any[] = kind ? s[kind] : [raw];
+    return list.map((v, index) => ({
+      raw: v,
+      doc,
+      index,
+      at: kind ? `${at}/${kind}/${index}` : at,
+      id: object(v)
+        ? typeof v.$ref === "string"
+          ? `ref:${v.$ref}`
+          : typeof v.title === "string"
+            ? `title:${v.title}`
+            : undefined
+        : undefined,
+    }));
+  };
+  const label = (v: Variant, plain: boolean) =>
+    plain
+      ? "the previous schema"
+      : v.id?.startsWith("ref:")
+        ? v.id.slice(v.id.lastIndexOf("/") + 1)
+        : v.id?.startsWith("title:")
+          ? `"${v.id.slice(6)}"`
+          : `variant ${v.index + 1}`;
   const schema = (
     a0: any,
     b0: any,
@@ -255,9 +453,25 @@ export function compare(baseline: unknown, candidate: unknown): Report {
       );
       return;
     }
-    const a = resolve(a0 ?? {}, aDoc, op, at),
-      b = resolve(b0 ?? {}, bDoc, op, at);
+    const ra = resolve(a0 ?? {}, aDoc, op, at),
+      rb = resolve(b0 ?? {}, bDoc, op, at);
+    if (!ra || !rb) return;
+    const a = flatten(ra, aDoc, op, at, depth),
+      b = flatten(rb, bDoc, op, at, depth);
     if (!a || !b) return;
+    if (unionKind(a) || unionKind(b))
+      return union(
+        a0 ?? {},
+        b0 ?? {},
+        a,
+        b,
+        direction,
+        op,
+        at,
+        depth,
+        aDoc,
+        bDoc,
+      );
     checkUnknown(a, schemaKeys, op, at);
     checkUnknown(b, schemaKeys, op, at);
     // Do not derive confident findings from constructs whose semantics we do not model.
@@ -340,18 +554,7 @@ export function compare(baseline: unknown, candidate: unknown): Report {
       }
     }
     const input = direction === "request";
-    if (!(input ? subset(types(a), types(b)) : subset(types(b), types(a))))
-      emit(
-        "breaking",
-        "type",
-        op,
-        at,
-        input
-          ? "Accepted request types were narrowed."
-          : "Possible response types exceed the previous contract.",
-        a.type,
-        b.type,
-      );
+    typeCheck(a, b, input, op, at);
     const ea = Array.isArray(a.enum)
         ? new Set<string>(a.enum.map(canonical))
         : undefined,
@@ -370,16 +573,7 @@ export function compare(baseline: unknown, candidate: unknown): Report {
         a.enum,
         b.enum,
       );
-    for (const [key, lower] of [
-      ["minimum", true],
-      ["maximum", false],
-      ["minLength", true],
-      ["maxLength", false],
-      ["minItems", true],
-      ["maxItems", false],
-      ["minProperties", true],
-      ["maxProperties", false],
-    ] as const) {
+    for (const [key, lower] of bounds) {
       if (
         [a[key], b[key]].some((v) => v !== undefined && typeof v !== "number")
       ) {
@@ -531,6 +725,233 @@ export function compare(baseline: unknown, candidate: unknown): Report {
         aDoc,
         bDoc,
       );
+  };
+  /** True when every value valid for a (old) is handled by b (new), without reporting. */
+  const covers = (
+    va: Variant,
+    vb: Variant,
+    direction: "request" | "response",
+    op: string,
+    depth: number,
+  ) => {
+    const saved = probing;
+    const found: Severity[] = [];
+    probing = found;
+    try {
+      schema(va.raw, vb.raw, direction, op, vb.at, depth + 1, va.doc, vb.doc);
+    } finally {
+      probing = saved;
+    }
+    return found.every((severity) => severity === "info");
+  };
+  const union = (
+    a0: any,
+    b0: any,
+    a: Obj,
+    b: Obj,
+    direction: "request" | "response",
+    op: string,
+    at: string,
+    depth: number,
+    aDoc: Obj,
+    bDoc: Obj,
+  ) => {
+    for (const s of [a, b]) {
+      const kind = unionKind(s);
+      if (!kind) continue;
+      if (unionKinds.every((k) => own(s, k))) {
+        review(
+          "composition",
+          op,
+          at,
+          "A schema with both oneOf and anyOf needs manual review.",
+        );
+        return;
+      }
+      if (!Array.isArray(s[kind]) || !s[kind].length) {
+        review(
+          "schema-shape",
+          op,
+          `${at}/${kind}`,
+          `${kind} must be a non-empty array.`,
+        );
+        return;
+      }
+      const before = reported();
+      checkUnknown(s, unionKeys, op, at);
+      if (reported() !== before) return;
+      if (
+        s.discriminator !== undefined &&
+        !(
+          object(s.discriminator) &&
+          typeof s.discriminator.propertyName === "string"
+        )
+      ) {
+        review(
+          "schema-shape",
+          op,
+          `${at}/discriminator`,
+          "discriminator needs a propertyName string.",
+        );
+        return;
+      }
+    }
+    const input = direction === "request";
+    const ka = unionKind(a),
+      kb = unionKind(b);
+    if (ka && kb && ka !== kb)
+      review(
+        "composition-kind",
+        op,
+        at,
+        kb === "oneOf"
+          ? "anyOf became oneOf: a value matching more than one variant is now invalid."
+          : "oneOf became anyOf: a value may now match more than one variant.",
+        ka,
+        kb,
+      );
+    else if (!ka || !kb)
+      emit(
+        "info",
+        "composition",
+        op,
+        at,
+        kb
+          ? `The schema became a ${kb} with ${b[kb].length} variants.`
+          : `The ${ka} was replaced by a single schema.`,
+      );
+    if (ka && kb && (a.type !== undefined || b.type !== undefined))
+      typeCheck(a, b, input, op, at);
+    // Discriminators select a variant by property value; changes affect routing.
+    const da = ka ? a.discriminator : undefined,
+      db = kb ? b.discriminator : undefined;
+    if (da && db) {
+      if (da.propertyName !== db.propertyName)
+        emit(
+          "breaking",
+          "discriminator",
+          op,
+          `${at}/discriminator/propertyName`,
+          "The discriminator property changed; clients select variants by the old property.",
+          da.propertyName,
+          db.propertyName,
+        );
+      const ma: Obj = object(da.mapping) ? da.mapping : {},
+        mb: Obj = object(db.mapping) ? db.mapping : {};
+      for (const key of [
+        ...new Set([...Object.keys(ma), ...Object.keys(mb)]),
+      ].sort()) {
+        const p = `${at}/discriminator/mapping/${pointerPart(key)}`;
+        if (own(ma, key) && own(mb, key)) {
+          if (ma[key] !== mb[key])
+            review(
+              "discriminator",
+              op,
+              p,
+              `Discriminator value ${key} now maps to a different schema.`,
+              ma[key],
+              mb[key],
+            );
+        } else if (own(ma, key))
+          emit(
+            input ? "breaking" : "info",
+            "discriminator",
+            op,
+            p,
+            input
+              ? `Discriminator value ${key} is no longer accepted.`
+              : `Responses no longer use discriminator value ${key}.`,
+          );
+        else
+          emit(
+            input ? "info" : "breaking",
+            "discriminator",
+            op,
+            p,
+            input
+              ? `Discriminator value ${key} is now accepted.`
+              : `Responses may now use discriminator value ${key}, which old clients cannot route.`,
+          );
+      }
+    } else if (da || db)
+      review(
+        "discriminator",
+        op,
+        `${at}/discriminator`,
+        db
+          ? "A discriminator was added; confirm every payload carries the property."
+          : "The discriminator was removed; clients may no longer be able to select a variant.",
+      );
+    const A = variants(a0, a, aDoc, at),
+      B = variants(b0, b, bDoc, at);
+    const leftA = new Set(A),
+      leftB = new Set(B);
+    const pair = (va: Variant, vb: Variant) => {
+      leftA.delete(va);
+      leftB.delete(vb);
+      schema(va.raw, vb.raw, direction, op, vb.at, depth + 1, aDoc, bDoc);
+    };
+    // Match by $ref or title, then by identical content.
+    for (const va of A)
+      if (va.id) {
+        const vb = [...leftB].find((v) => v.id === va.id);
+        if (vb) pair(va, vb);
+      }
+    for (const va of [...leftA]) {
+      const vb = [...leftB].find((v) => canonical(v.raw) === canonical(va.raw));
+      if (vb) pair(va, vb);
+    }
+    if (input) {
+      // Every previously accepted variant must still be accepted by some variant.
+      for (const va of leftA)
+        if (!B.some((vb) => covers(va, vb, direction, op, depth)))
+          emit(
+            "breaking",
+            "variant-removed",
+            op,
+            va.at,
+            `Requests matching ${label(va, !ka)} are no longer accepted by any variant.`,
+            va.raw,
+          );
+      if (kb)
+        for (const vb of leftB)
+          emit(
+            "info",
+            "variant-added",
+            op,
+            vb.at,
+            `Requests may now use ${label(vb, false)}.`,
+          );
+      if (kb === "oneOf" && leftB.size && B.length > 1 && !db)
+        review(
+          "oneof-overlap",
+          op,
+          `${at}/oneOf`,
+          "New oneOf variants were added without a discriminator. A request matching more than one variant is rejected; confirm the variants stay mutually exclusive.",
+        );
+    } else {
+      // Every value a new variant can produce must fit some old variant.
+      for (const vb of leftB)
+        if (!A.some((va) => covers(va, vb, direction, op, depth)))
+          emit(
+            "breaking",
+            "variant-added",
+            op,
+            vb.at,
+            `Responses matching ${label(vb, !kb)} fall outside the previous contract.`,
+            undefined,
+            vb.raw,
+          );
+      if (ka)
+        for (const va of leftA)
+          emit(
+            "info",
+            "variant-removed",
+            op,
+            va.at,
+            `Responses no longer use ${label(va, false)}.`,
+          );
+    }
   };
   const media = (
     a: Obj,

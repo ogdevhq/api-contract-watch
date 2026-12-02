@@ -10,8 +10,9 @@ This portfolio project demonstrates a shared TypeScript analysis engine, a Node.
 
 1. Open the workbench. The breaking release reports four changes: a removed operation, narrower request enum, broader response enum, and a lost required response field.
 2. Select **Additive release** to see two informational additions.
-3. Select **Needs review** to see how unsupported composition is explicitly flagged.
-4. Edit either document or load your own files, then compare. Download JSON for automation or a standalone HTML report for review.
+3. Select **Polymorphism** to see a schema split with `allOf` and fields turned into `oneOf` unions. Two of the changes are compatible. A `null` tracking-URL variant breaks old clients.
+4. Select **Needs review** to see how unsupported keywords (`not`, `format`) are explicitly flagged.
+5. Edit either document or load your own files, then compare. Download JSON for automation or a standalone HTML report for review.
 
 The browser runs the actual engine in a Web Worker. Files remain in the browser; there is no upload endpoint, AI, account, or simulated analysis. GitHub serves the application assets. Inputs are held in memory and disappear on reload.
 
@@ -20,6 +21,20 @@ The browser runs the actual engine in a Web Worker. Files remain in the browser;
 ### Guided release challenge
 
 Start the guided Parcel API challenge from the landing screen. Review and apply three targeted repairs; the real analyzer verifies the breaking finding count changes from 4 to 2 to 1 to 0. Repairs preserve version 2.0.0. Editing, loading files, or swapping inputs exits the exercise without replacing your custom input. Download the final report, then try your own contracts. Zero findings still does not prove runtime or SDK compatibility.
+
+### Schema composition
+
+`allOf`, `oneOf` and `anyOf` are compared, not just flagged.
+
+- **`allOf`** members (including `$ref` members) are merged into one equivalent schema before comparison: types and enums intersect, required fields and properties combine, and the strictest bound wins. Splitting a schema into `allOf` parts reports nothing; dropping a required field from one part is still a breaking change. Merges that could be wrong need review instead: a member that sets `additionalProperties` (which only sees that member's own properties), members whose types cannot all hold, or `allOf` mixed with `oneOf`/`anyOf`.
+- **`oneOf` / `anyOf`** variants are matched by `$ref`, then `title`, then identical content, and matched pairs are compared recursively. Variants that do not match are judged by coverage rather than position:
+  - **Responses:** every new variant must fit within some old variant. A variant clients have never seen is breaking. A removed variant is informational.
+  - **Requests:** every old variant must still be accepted by some new variant. Adding a `oneOf` variant without a discriminator needs review, because a payload that matches two variants is rejected.
+  - **Changing shape:** a plain schema can become a union or a union can collapse back to a plain schema. Both are compared the same way.
+  - **Kind switches:** a change from `oneOf` to `anyOf` (or back) needs review.
+  - **Discriminators:** a changed `propertyName` is breaking. Mapping values added or removed are judged by direction, and remapped values need review.
+
+Coverage is checked one variant at a time. A value that only a combination of variants would accept is reported conservatively.
 
 ### Swap specifications
 
@@ -86,7 +101,7 @@ The engine accepts OpenAPI 3.0.x and 3.1.x documents with basic structural check
 - Removed media types and response codes are flagged. New response codes/media types need review. Parameter serialization, server, operation ID, authentication, response-header and link changes need review.
 - Local JSON Pointer references are resolved without fetching anything. Unresolved, external, cyclic and reference-sibling constructs need review.
 
-Unsupported schema keywords—including composition, polymorphism, formats, patterns and read/write-only semantics—produce manual-review findings on visited schemas, and comparison stops at that unsupported subtree. Unsupported unchanged constructs may therefore still require review. This intentionally favors visibility over a reassuring empty report.
+Unsupported schema keywords, including `not`, `if`/`then`/`else`, formats, patterns and read/write-only semantics, produce manual-review findings on visited schemas, and comparison stops at that unsupported subtree. Unsupported unchanged constructs may therefore still require review. This intentionally favors visibility over a reassuring empty report.
 
 Only reachable portions of **existing matched operations** are deeply compared. Newly added operations are summarized; unused components are not audited. Finding `pointer` values describe logical locations and are not guaranteed to be executable JSON Pointers (parameter keys and required-field names are normalized for readability). Finding IDs are deterministic within a report, not persistent identities across changed reports.
 
